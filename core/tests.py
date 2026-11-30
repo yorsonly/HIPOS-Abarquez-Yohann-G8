@@ -346,3 +346,208 @@ class InvalidReviewViewTests(TestCase):
                 for message in messages
             )
         )
+
+
+class ReviewerTransitionTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user(
+            username="transition-member",
+            email="transition-member@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.member,
+            role=UserProfile.Role.CLEANUP_MEMBER,
+        )
+        self.reviewer = User.objects.create_user(
+            username="transition-reviewer",
+            email="transition-reviewer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.reviewer,
+            role=UserProfile.Role.REVIEWER,
+        )
+        self.organizer = User.objects.create_user(
+            username="transition-organizer",
+            email="transition-organizer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.organizer,
+            role=UserProfile.Role.ORGANIZER,
+        )
+        event = Event.objects.create(
+            title="Reviewer Transition Event",
+            event_date=date.today() + timedelta(days=5),
+            venue="Library",
+            status=Event.Status.OPEN,
+            created_by=self.organizer,
+        )
+        area = CleanupArea.objects.create(
+            event=event,
+            name="Reading Area",
+        )
+        AreaAssignment.objects.create(
+            area=area,
+            member=self.member,
+            assigned_by=self.organizer,
+        )
+        self.submission = CleanupSubmission.objects.create(
+            area=area,
+            member=self.member,
+            status=CleanupSubmission.Status.SUBMITTED,
+            submitted_at=timezone.now(),
+        )
+
+    def login_reviewer(self):
+        self.client.login(
+            username="transition-reviewer",
+            password="SafePass!2026",
+        )
+
+    def test_reviewer_can_approve_submitted_cleanup(self):
+        self.login_reviewer()
+
+        response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.APPROVED,
+                "comments": "",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.COMPLETED,
+        )
+        review = Review.objects.get(submission=self.submission)
+        self.assertEqual(review.reviewer, self.reviewer)
+        self.assertEqual(review.decision, Review.Decision.APPROVED)
+
+    def test_reviewer_can_return_submitted_cleanup_with_comments(self):
+        self.login_reviewer()
+        original_submitted_at = self.submission.submitted_at
+
+        response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.NEEDS_CLEANUP,
+                "comments": "Please remove the remaining waste bags.",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.NEEDS_CLEANUP,
+        )
+        self.assertIsNone(self.submission.submitted_at)
+        self.assertNotEqual(self.submission.submitted_at, original_submitted_at)
+        review = Review.objects.get(submission=self.submission)
+        self.assertEqual(review.comments, "Please remove the remaining waste bags.")
+
+    def test_reviewer_cannot_review_non_submitted_record(self):
+        self.submission.status = CleanupSubmission.Status.COMPLETED
+        self.submission.save()
+        self.login_reviewer()
+
+        response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.APPROVED,
+                "comments": "",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.COMPLETED,
+        )
+        self.assertFalse(Review.objects.filter(submission=self.submission).exists())
+
+    def test_invalid_decision_creates_no_review_or_status_change(self):
+        self.login_reviewer()
+
+        response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": "invalid",
+                "comments": "This is invalid.",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.SUBMITTED,
+        )
+        self.assertFalse(Review.objects.filter(submission=self.submission).exists())
+
+    def test_repeated_review_request_creates_one_decision(self):
+        self.login_reviewer()
+        review_url = reverse("review_submission", args=[self.submission.pk])
+        payload = {
+            "decision": Review.Decision.APPROVED,
+            "comments": "",
+        }
+
+        first_response = self.client.post(review_url, payload)
+        second_response = self.client.post(review_url, payload)
+
+        self.assertRedirects(
+            first_response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.assertRedirects(
+            second_response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.assertEqual(
+            Review.objects.filter(submission=self.submission).count(),
+            1,
+        )
+
+    def test_member_role_cannot_make_review_decision(self):
+        self.client.login(
+            username="transition-member",
+            password="SafePass!2026",
+        )
+
+        response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.APPROVED,
+                "comments": "",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("dashboard"),
+            fetch_redirect_response=False,
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.SUBMITTED,
+        )
+        self.assertFalse(Review.objects.filter(submission=self.submission).exists())
