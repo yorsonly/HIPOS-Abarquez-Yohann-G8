@@ -126,6 +126,31 @@ Newly registered accounts receive the Cleanup Member role by default. An adminis
 
 During local development, uploaded photos are stored in the project's `media/` directory. The database stores the related photo information and file path. Remote image storage can be added later if needed.
 
+## Deleting Cleanup Submissions
+
+A Cleanup Member can delete an unfinished cleanup submission only while it has the `IN_PROGRESS` status. The delete action is available on the member's submission detail page and requires a POST request with CSRF protection.
+
+Deletion is restricted by both the interface and server-side validation:
+
+- Only the member who owns the submission can delete it.
+- Pending, submitted-for-review, completed, and needs-cleanup submissions cannot be deleted.
+- Organizers and reviewers cannot use the member deletion operation.
+- Unsupported methods such as GET cannot delete a submission.
+
+Deleting an in-progress submission also removes its related waste records and photo evidence database records through the existing database relationships. In local development, a photo file may remain in `media/` because Django does not automatically delete stored files when database records are deleted.
+
+### Manual deletion checklist
+
+1. Log in as a Cleanup Member assigned to a cleanup area.
+2. Start cleanup and verify that the submission is `IN_PROGRESS`.
+3. Open the submission detail page.
+4. Confirm that **Delete submission** appears and that clicking it asks for confirmation.
+5. Cancel the confirmation and verify that the submission remains.
+6. Confirm the deletion and verify that the submission and its evidence disappear and that the area page opens.
+7. Attempt to open or delete a submitted, completed, or needs-cleanup submission.
+8. Verify that no delete action or deletion is allowed for those states.
+9. Log in as another member and verify that they cannot delete or see the owner's delete action.
+
 ## GitHub and Security
 
 The repository is public, but private configuration files must not be uploaded.
