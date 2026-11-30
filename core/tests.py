@@ -5,7 +5,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from accounts.models import UserProfile
-from .models import CleanupArea, Event
+from .models import AreaAssignment, CleanupArea, CleanupSubmission, Event
 
 
 class RoleAccessTests(TestCase):
@@ -29,3 +29,139 @@ class RoleAccessTests(TestCase):
         })
         self.assertEqual(response.status_code, 302)
         self.assertTrue(Event.objects.filter(title="Campus Forum", created_by=self.organizer).exists())
+
+
+class SubmissionDeletionTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="owner",
+            email="owner@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.owner, role=UserProfile.Role.CLEANUP_MEMBER)
+        self.other_member = User.objects.create_user(
+            username="other-member",
+            email="other@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.other_member, role=UserProfile.Role.CLEANUP_MEMBER)
+        self.organizer = User.objects.create_user(
+            username="submission-organizer",
+            email="submission-organizer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.organizer, role=UserProfile.Role.ORGANIZER)
+
+        self.event = Event.objects.create(
+            title="Cleanup Event",
+            event_date=date.today() + timedelta(days=5),
+            venue="Library",
+            details="Test cleanup",
+            status=Event.Status.OPEN,
+            created_by=self.organizer,
+        )
+        self.area = CleanupArea.objects.create(
+            event=self.event,
+            name="West Wing",
+            description="Test area",
+        )
+        AreaAssignment.objects.create(area=self.area, member=self.owner, assigned_by=self.organizer)
+        AreaAssignment.objects.create(area=self.area, member=self.other_member, assigned_by=self.organizer)
+
+    def create_submission(self, status, member=None):
+        return CleanupSubmission.objects.create(
+            area=self.area,
+            member=member or self.owner,
+            status=status,
+        )
+
+    def login_owner(self):
+        self.client.login(username="owner", password="SafePass!2026")
+
+    def test_owner_can_delete_in_progress_submission_by_post(self):
+        submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
+        self.login_owner()
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("area_detail", args=[self.area.pk]))
+        self.assertFalse(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+        messages = list(response.wsgi_request._messages)
+        self.assertTrue(any("deleted" in str(message).lower() for message in messages))
+
+    def test_member_cannot_delete_another_members_submission(self):
+        submission = self.create_submission(
+            CleanupSubmission.Status.IN_PROGRESS,
+            member=self.other_member,
+        )
+        self.login_owner()
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("member_dashboard"))
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+        messages = list(response.wsgi_request._messages)
+        self.assertTrue(any("could not be deleted" in str(message).lower() for message in messages))
+
+    def test_member_cannot_delete_submitted_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.SUBMITTED)
+        self.login_owner()
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("submission_detail", args=[submission.pk]))
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_member_cannot_delete_pending_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.PENDING)
+        self.login_owner()
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("submission_detail", args=[submission.pk]))
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_member_cannot_delete_completed_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.COMPLETED)
+        self.login_owner()
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("submission_detail", args=[submission.pk]))
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_member_cannot_delete_needs_cleanup_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.NEEDS_CLEANUP)
+        self.login_owner()
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("submission_detail", args=[submission.pk]))
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_get_cannot_delete_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
+        self.login_owner()
+
+        response = self.client.get(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertEqual(response.status_code, 405)
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_put_cannot_delete_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
+        self.login_owner()
+
+        response = self.client.put(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertEqual(response.status_code, 405)
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_non_member_role_cannot_delete_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
+        self.client.login(username="submission-organizer", password="SafePass!2026")
+
+        response = self.client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertRedirects(response, reverse("dashboard"), fetch_redirect_response=False)
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())

@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count
+from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -252,6 +253,33 @@ def submission_detail(request, pk):
     if not allowed:
         raise PermissionDenied("You cannot view this submission.")
     return render(request, "core/submission_detail.html", {"submission": submission})
+
+
+@role_required(UserProfile.Role.CLEANUP_MEMBER)
+@require_POST
+def delete_submission(request, pk):
+    if role_for(request.user) != UserProfile.Role.CLEANUP_MEMBER:
+        messages.error(request, "Only Cleanup Members can delete cleanup submissions.")
+        return redirect("dashboard")
+
+    with transaction.atomic():
+        submission = (
+            CleanupSubmission.objects.select_for_update()
+            .select_related("area")
+            .filter(pk=pk, member=request.user)
+            .first()
+        )
+        if submission is None:
+            messages.error(request, "This cleanup submission could not be deleted.")
+            return redirect("member_dashboard")
+        if submission.status != CleanupSubmission.Status.IN_PROGRESS:
+            messages.error(request, "Only in-progress cleanup submissions can be deleted.")
+            return redirect("submission_detail", pk=submission.pk)
+        area_pk = submission.area_id
+        submission.delete()
+
+    messages.success(request, "In-progress cleanup submission deleted.")
+    return redirect("area_detail", pk=area_pk)
 
 
 @role_required(UserProfile.Role.REVIEWER)
