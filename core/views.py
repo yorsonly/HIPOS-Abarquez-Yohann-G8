@@ -3,6 +3,7 @@ from functools import wraps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Count
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -254,27 +255,83 @@ def submission_detail(request, pk):
     return render(request, "core/submission_detail.html", {"submission": submission})
 
 
+@role_required(UserProfile.Role.CLEANUP_MEMBER)
+@require_POST
+def delete_submission(request, pk):
+    if role_for(request.user) != UserProfile.Role.CLEANUP_MEMBER:
+        messages.error(request, "Only Cleanup Members can delete cleanup submissions.")
+        return redirect("dashboard")
+
+    with transaction.atomic():
+        submission = (
+            CleanupSubmission.objects.select_for_update()
+            .select_related("area")
+            .filter(pk=pk, member=request.user)
+            .first()
+        )
+        if submission is None:
+            messages.error(request, "This cleanup submission could not be deleted.")
+            return redirect("member_dashboard")
+        if submission.status != CleanupSubmission.Status.IN_PROGRESS:
+            messages.error(request, "Only in-progress cleanup submissions can be deleted.")
+            return redirect("submission_detail", pk=submission.pk)
+        area_pk = submission.area_id
+        submission.delete()
+
+    messages.success(request, "In-progress cleanup submission deleted.")
+    return redirect("area_detail", pk=area_pk)
+
+
 @role_required(UserProfile.Role.REVIEWER)
 @require_POST
 def review_submission(request, pk):
-    submission = get_object_or_404(CleanupSubmission, pk=pk)
-    if submission.status != CleanupSubmission.Status.SUBMITTED:
-        messages.error(request, "Only submissions awaiting review can be reviewed.")
-        return redirect("reviewer_dashboard")
+    if role_for(request.user) != UserProfile.Role.REVIEWER:
+        messages.error(request, "Only authorized Reviewers can make review decisions.")
+        return redirect("dashboard")
+
     form = ReviewForm(request.POST)
-    if form.is_valid():
+    if not form.is_valid():
+        error_messages = [
+            str(error)
+            for errors in form.errors.values()
+            for error in errors
+        ]
+        for error in form.non_field_errors():
+            error_messages.append(str(error))
+        if error_messages:
+            messages.error(request, " ".join(dict.fromkeys(error_messages)))
+        else:
+            messages.error(request, "Please choose a valid review decision.")
+        return redirect("submission_detail", pk=pk)
+
+    with transaction.atomic():
+        submission = (
+            CleanupSubmission.objects.select_for_update()
+            .filter(pk=pk)
+            .first()
+        )
+        if submission is None:
+            messages.error(request, "This cleanup submission could not be found.")
+            return redirect("reviewer_dashboard")
+        if submission.status != CleanupSubmission.Status.SUBMITTED:
+            messages.error(request, "Only submissions awaiting review can be reviewed.")
+            return redirect("submission_detail", pk=submission.pk)
+
         review = form.save(commit=False)
         review.submission = submission
         review.reviewer = request.user
         review.save()
+
         if review.decision == Review.Decision.APPROVED:
             submission.status = CleanupSubmission.Status.COMPLETED
             messages.success(request, "Cleanup approved and marked completed.")
         else:
             submission.status = CleanupSubmission.Status.NEEDS_CLEANUP
             submission.submitted_at = None
-            messages.warning(request, "Cleanup marked as needing more work. The assigned member can update and resubmit it.")
-        submission.save()
-        return redirect("submission_detail", pk=submission.pk)
-    messages.error(request, "Please choose a valid review decision.")
+            messages.warning(
+                request,
+                "Cleanup marked as needing more work. The assigned member can update and resubmit it.",
+            )
+        submission.save(update_fields=["status", "submitted_at", "updated_at"])
+
     return redirect("submission_detail", pk=submission.pk)

@@ -122,9 +122,60 @@ Checks cleanup submissions and either approves them or marks them as needing fur
 
 Newly registered accounts receive the Cleanup Member role by default. An administrator can assign the other roles through Django Admin.
 
+## Reviewer Decisions and Resubmission
+
+Only an account with the Reviewer role can record a decision on a cleanup submission. Review decisions are accepted only while the submission has the `SUBMITTED` status.
+
+Available decisions are:
+
+- **Approve Cleanup** - marks the submission as `COMPLETED` and retains the decision in review history.
+- **Needs More Cleanup** - requires meaningful reviewer feedback, marks the submission as `NEEDS_CLEANUP`, and clears its submitted timestamp.
+
+Approval and return decisions are written together with the submission status update. Once a submission leaves the submitted-for-review state, repeated review requests cannot create another decision.
+
+A returned submission remains available to its Cleanup Member. The member can update the cleanup notes and evidence, then submit the work again. Resubmission returns the record to `SUBMITTED`, where another Reviewer decision can be made. Previous reviewer decisions remain visible in the submission's review history.
+
+### Reviewer Manual Checklist
+
+1. Log in as a Reviewer and open the reviewer dashboard.
+2. Open a submission that is awaiting review.
+3. Try to return it without comments and verify that the submission stays submitted and no review is created.
+4. Enter clear improvement instructions, return the submission, and verify its `NEEDS_CLEANUP` status.
+5. Log in as the Cleanup Member who owns the submission.
+6. Open the returned submission, update its notes and add valid photo evidence, then resubmit it.
+7. Verify that it returns to `SUBMITTED` and appears in the reviewer dashboard again.
+8. Log in as the Reviewer and approve or return the resubmitted work.
+9. Verify that both decisions appear in review history.
+10. Repeat an old review POST or try to review a completed record and verify that no duplicate decision is created.
+
 ## Photo Uploads
 
 During local development, uploaded photos are stored in the project's `media/` directory. The database stores the related photo information and file path. Remote image storage can be added later if needed.
+
+## Deleting Cleanup Submissions
+
+A Cleanup Member can delete an unfinished cleanup submission only while it has the `IN_PROGRESS` status. The delete action is available on the member's submission detail page and requires a POST request with CSRF protection.
+
+Deletion is restricted by both the interface and server-side validation:
+
+- Only the member who owns the submission can delete it.
+- Pending, submitted-for-review, completed, and needs-cleanup submissions cannot be deleted.
+- Organizers and reviewers cannot use the member deletion operation.
+- Unsupported methods such as GET cannot delete a submission.
+
+Deleting an in-progress submission also removes its related waste records and photo evidence database records through the existing database relationships. In local development, a photo file may remain in `media/` because Django does not automatically delete stored files when database records are deleted.
+
+### Manual deletion checklist
+
+1. Log in as a Cleanup Member assigned to a cleanup area.
+2. Start cleanup and verify that the submission is `IN_PROGRESS`.
+3. Open the submission detail page.
+4. Confirm that **Delete submission** appears and that clicking it asks for confirmation.
+5. Cancel the confirmation and verify that the submission remains.
+6. Confirm the deletion and verify that the submission and its evidence disappear and that the area page opens.
+7. Attempt to open or delete a submitted, completed, or needs-cleanup submission.
+8. Verify that no delete action or deletion is allowed for those states.
+9. Log in as another member and verify that they cannot delete or see the owner's delete action.
 
 ## GitHub and Security
 
