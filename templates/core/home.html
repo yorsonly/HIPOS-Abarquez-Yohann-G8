@@ -1,9 +1,61 @@
 {% extends "base.html" %}
 {% block title %}Welcome{% endblock %}
 {% block content %}
-<section class="hero">
-  <div class="hero-copy"><p class="eyebrow">POST-EVENT CLEANUP, MADE ACCOUNTABLE</p><h1>From event finish to a cleaner campus.</h1><p class="hero-text">HIPOS helps campus teams organize cleanup areas, document waste, submit photo evidence, and verify that every assigned area is ready again.</p><div class="hero-actions"><a class="btn btn-primary" href="{% url 'register' %}">Get started <span aria-hidden="true">→</span></a><a class="btn btn-secondary" href="{% url 'login' %}">Log in</a></div><div class="trust-row"><span><i></i> Clear assignments</span><span><i></i> Photo evidence</span><span><i></i> Review history</span></div></div>
-  <div class="hero-visual"><div class="visual-top"><span class="status-dot"></span><span>Cleanup overview</span><span class="visual-live">TRACKED</span></div><div class="visual-card"><div class="visual-icon">✓</div><div><strong>Area verified</strong><p>Gymnasium entrance</p></div><span class="tag tag-green">Completed</span></div><div class="visual-card"><div class="visual-icon visual-icon-soft">↗</div><div><strong>Evidence submitted</strong><p>Waste record + photo</p></div><span class="tag tag-amber">Review</span></div><div class="visual-metric"><span>Every cleanup has a record.</span><strong>01 <small>workflow</small></strong></div><div class="visual-footer"><span>Event → Area → Evidence → Review</span></div></div>
+<section class="hero home-hero">
+  <div class="hero-copy">
+    <p class="eyebrow">POST-EVENT CLEANUP, MADE ACCOUNTABLE</p>
+    <h1>Bring every cleanup <span>to a clear finish.</span></h1>
+    <p class="hero-text">From assigned areas to verified results, HIPOS gives campus teams one calm place to organize the work and keep every handoff clear.</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="{% url 'register' %}">Get started <span aria-hidden="true">→</span></a>
+      <a class="btn btn-secondary" href="{% url 'login' %}">Log in</a>
+    </div>
+    <div class="trust-row">
+      <span><i></i> Clear assignments</span>
+      <span><i></i> Photo evidence</span>
+      <span><i></i> Review history</span>
+    </div>
+  </div>
+  <div class="hero-visual">
+    <span class="hero-float hero-float-one" aria-hidden="true">✦</span>
+    <span class="hero-float hero-float-two" aria-hidden="true">↗</span>
+    <div class="visual-top">
+      <span class="visual-brand-mark" aria-hidden="true">H</span>
+      <div class="visual-title"><strong>Cleanup workspace</strong><span>One connected process</span></div>
+      <span class="visual-live"><i></i> WORKFLOW</span>
+    </div>
+    <div class="visual-heading">
+      <div><p class="eyebrow">THE CLEANUP FLOW</p><h2>Every handoff, in view.</h2></div>
+      <span class="visual-step-count">04 <small>steps</small></span>
+    </div>
+    <div class="visual-flow">
+      <article class="visual-card">
+        <span class="visual-icon">01</span>
+        <span class="visual-card-copy"><strong>Organize an event</strong><span>Set the place and cleanup areas</span></span>
+        <span class="tag tag-green">PLAN</span>
+      </article>
+      <article class="visual-card">
+        <span class="visual-icon visual-icon-soft">02</span>
+        <span class="visual-card-copy"><strong>Assign each area</strong><span>Give every zone a clear owner</span></span>
+        <span class="tag tag-blue">ASSIGN</span>
+      </article>
+      <article class="visual-card">
+        <span class="visual-icon visual-icon-warm">03</span>
+        <span class="visual-card-copy"><strong>Document the work</strong><span>Add cleanup notes and photos</span></span>
+        <span class="tag tag-amber">RECORD</span>
+      </article>
+      <article class="visual-card">
+        <span class="visual-icon visual-icon-dark">04</span>
+        <span class="visual-card-copy"><strong>Review and close</strong><span>Keep decisions and history together</span></span>
+        <span class="tag tag-green">VERIFY</span>
+      </article>
+    </div>
+    <div class="visual-footer"><span class="visual-footer-line"></span> From event setup to final review</div>
+  </div>
 </section>
-<section class="feature-row"><article class="feature-card"><span class="feature-num">01</span><h3>Assign clearly</h3><p>Organizers create events, divide cleanup zones, and assign members to each area.</p></article><article class="feature-card"><span class="feature-num">02</span><h3>Document the work</h3><p>Members add notes, estimate waste by category, and upload photo evidence.</p></article><article class="feature-card"><span class="feature-num">03</span><h3>Verify completion</h3><p>Reviewers approve finished areas or send them back for additional cleanup.</p></article></section>
+<section class="feature-row home-features">
+  <article class="feature-card"><span class="feature-num">01 <i aria-hidden="true">↗</i></span><h3>Assign clearly</h3><p>Organizers create events, divide cleanup zones, and assign members to each area.</p></article>
+  <article class="feature-card"><span class="feature-num">02 <i aria-hidden="true">＋</i></span><h3>Document the work</h3><p>Members add notes, estimate waste by category, and upload photo evidence.</p></article>
+  <article class="feature-card"><span class="feature-num">03 <i aria-hidden="true">✓</i></span><h3>Verify completion</h3><p>Reviewers approve finished areas or send them back for additional cleanup.</p></article>
+</section>
 {% endblock %}
