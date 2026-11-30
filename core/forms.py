@@ -76,3 +76,14 @@ class ReviewForm(forms.ModelForm):
         model = Review
         fields = ("decision", "comments")
         widgets = {"comments": forms.Textarea(attrs={"rows": 4, "placeholder": "Explain the decision or what needs to be improved."})}
+
+    def clean(self):
+        cleaned = super().clean()
+        decision = cleaned.get("decision")
+        comments = cleaned.get("comments", "").strip()
+        cleaned["comments"] = comments
+        if decision == Review.Decision.NEEDS_CLEANUP and not comments:
+            raise forms.ValidationError(
+                "Explain what needs to be improved when returning a cleanup."
+            )
+        return cleaned

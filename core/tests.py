@@ -3,9 +3,12 @@ from datetime import date, timedelta
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from accounts.models import UserProfile
+from .forms import ReviewForm
 from .models import AreaAssignment, CleanupArea, CleanupSubmission, Event
+from .models import Review
 
 
 class RoleAccessTests(TestCase):
@@ -218,3 +221,128 @@ class SubmissionDeletionTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, reverse("delete_submission", args=[submission.pk]))
         self.assertNotContains(response, "Delete submission")
+
+
+class ReviewFormValidationTests(TestCase):
+    def test_valid_approval_without_comments(self):
+        form = ReviewForm(data={
+            "decision": Review.Decision.APPROVED,
+            "comments": "",
+        })
+
+        self.assertTrue(form.is_valid())
+
+    def test_valid_return_with_comments(self):
+        form = ReviewForm(data={
+            "decision": Review.Decision.NEEDS_CLEANUP,
+            "comments": "Please separate the remaining recyclable waste.",
+        })
+
+        self.assertTrue(form.is_valid())
+        self.assertEqual(
+            form.cleaned_data["comments"],
+            "Please separate the remaining recyclable waste.",
+        )
+
+    def test_return_without_comments_is_invalid(self):
+        form = ReviewForm(data={
+            "decision": Review.Decision.NEEDS_CLEANUP,
+            "comments": "   ",
+        })
+
+        self.assertFalse(form.is_valid())
+        self.assertIn(
+            "Explain what needs to be improved when returning a cleanup.",
+            form.non_field_errors(),
+        )
+
+    def test_invalid_decision_is_rejected(self):
+        form = ReviewForm(data={
+            "decision": "invalid",
+            "comments": "This should not be accepted.",
+        })
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("decision", form.errors)
+
+
+class InvalidReviewViewTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user(
+            username="review-member",
+            email="review-member@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.member,
+            role=UserProfile.Role.CLEANUP_MEMBER,
+        )
+        self.reviewer = User.objects.create_user(
+            username="reviewer",
+            email="reviewer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.reviewer,
+            role=UserProfile.Role.REVIEWER,
+        )
+        organizer = User.objects.create_user(
+            username="review-organizer",
+            email="review-organizer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=organizer,
+            role=UserProfile.Role.ORGANIZER,
+        )
+        event = Event.objects.create(
+            title="Reviewer Validation Event",
+            event_date=date.today() + timedelta(days=5),
+            venue="Auditorium",
+            status=Event.Status.OPEN,
+            created_by=organizer,
+        )
+        area = CleanupArea.objects.create(
+            event=event,
+            name="Main Hall",
+        )
+        AreaAssignment.objects.create(
+            area=area,
+            member=self.member,
+            assigned_by=organizer,
+        )
+        self.submission = CleanupSubmission.objects.create(
+            area=area,
+            member=self.member,
+            status=CleanupSubmission.Status.SUBMITTED,
+            submitted_at=timezone.now(),
+        )
+
+    def test_return_without_comments_creates_no_review_or_status_change(self):
+        self.client.login(username="reviewer", password="SafePass!2026")
+
+        response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.NEEDS_CLEANUP,
+                "comments": " ",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.SUBMITTED,
+        )
+        self.assertFalse(Review.objects.filter(submission=self.submission).exists())
+        messages = list(response.wsgi_request._messages)
+        self.assertTrue(
+            any(
+                "Explain what needs to be improved" in str(message)
+                for message in messages
+            )
+        )

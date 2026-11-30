@@ -304,5 +304,15 @@ def review_submission(request, pk):
             messages.warning(request, "Cleanup marked as needing more work. The assigned member can update and resubmit it.")
         submission.save()
         return redirect("submission_detail", pk=submission.pk)
-    messages.error(request, "Please choose a valid review decision.")
+    error_messages = [
+        str(error)
+        for errors in form.errors.values()
+        for error in errors
+    ]
+    for error in form.non_field_errors():
+        error_messages.append(str(error))
+    if error_messages:
+        messages.error(request, " ".join(dict.fromkeys(error_messages)))
+    else:
+        messages.error(request, "Please choose a valid review decision.")
     return redirect("submission_detail", pk=submission.pk)
