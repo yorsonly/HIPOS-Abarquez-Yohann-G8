@@ -1,14 +1,28 @@
 from datetime import date, timedelta
+from io import BytesIO
 
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from PIL import Image
 
 from accounts.models import UserProfile
 from .forms import ReviewForm
 from .models import AreaAssignment, CleanupArea, CleanupSubmission, Event
-from .models import Review
+from .models import PhotoEvidence, Review
+
+
+def test_image_upload(filename="cleanup.jpg", color="green"):
+    image_buffer = BytesIO()
+    Image.new("RGB", (20, 20), color=color).save(image_buffer, format="JPEG")
+    image_buffer.seek(0)
+    return SimpleUploadedFile(
+        filename,
+        image_buffer.read(),
+        content_type="image/jpeg",
+    )
 
 
 class RoleAccessTests(TestCase):
@@ -551,3 +565,146 @@ class ReviewerTransitionTests(TestCase):
             CleanupSubmission.Status.SUBMITTED,
         )
         self.assertFalse(Review.objects.filter(submission=self.submission).exists())
+
+
+class ReviewerResubmissionCycleTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user(
+            username="cycle-member",
+            email="cycle-member@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.member,
+            role=UserProfile.Role.CLEANUP_MEMBER,
+        )
+        self.reviewer = User.objects.create_user(
+            username="cycle-reviewer",
+            email="cycle-reviewer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=self.reviewer,
+            role=UserProfile.Role.REVIEWER,
+        )
+        organizer = User.objects.create_user(
+            username="cycle-organizer",
+            email="cycle-organizer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(
+            user=organizer,
+            role=UserProfile.Role.ORGANIZER,
+        )
+        event = Event.objects.create(
+            title="Resubmission Cycle Event",
+            event_date=date.today() + timedelta(days=5),
+            venue="Sports Complex",
+            status=Event.Status.OPEN,
+            created_by=organizer,
+        )
+        area = CleanupArea.objects.create(
+            event=event,
+            name="Track Area",
+        )
+        AreaAssignment.objects.create(
+            area=area,
+            member=self.member,
+            assigned_by=organizer,
+        )
+        self.submission = CleanupSubmission.objects.create(
+            area=area,
+            member=self.member,
+            status=CleanupSubmission.Status.SUBMITTED,
+            submitted_at=timezone.now(),
+            started_at=timezone.now(),
+            notes="Initial cleanup notes.",
+        )
+        PhotoEvidence.objects.create(
+            submission=self.submission,
+            image=test_image_upload("initial-cleanup.jpg", "green"),
+            caption="Initial evidence",
+            uploaded_by=self.member,
+        )
+
+    def test_member_return_edit_resubmit_and_reviewer_approval_cycle(self):
+        self.client.login(
+            username="cycle-reviewer",
+            password="SafePass!2026",
+        )
+        first_review_response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.NEEDS_CLEANUP,
+                "comments": "Please add updated evidence and remove the remaining bags.",
+            },
+        )
+
+        self.assertRedirects(
+            first_review_response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.NEEDS_CLEANUP,
+        )
+        self.assertIsNone(self.submission.submitted_at)
+
+        self.client.logout()
+        self.client.login(
+            username="cycle-member",
+            password="SafePass!2026",
+        )
+        work_url = reverse("submission_page", args=[self.submission.pk])
+        work_page_response = self.client.get(work_url)
+        self.assertEqual(work_page_response.status_code, 200)
+        self.assertContains(work_page_response, "Document your cleanup")
+
+        resubmit_response = self.client.post(
+            work_url,
+            {
+                "notes": "Updated cleanup notes and remaining waste removed.",
+                "action": "submit",
+                "photo": test_image_upload("updated-cleanup.jpg", "blue"),
+            },
+        )
+
+        self.assertRedirects(
+            resubmit_response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.SUBMITTED,
+        )
+        self.assertIsNotNone(self.submission.submitted_at)
+        self.assertEqual(self.submission.photos.count(), 2)
+
+        self.client.logout()
+        self.client.login(
+            username="cycle-reviewer",
+            password="SafePass!2026",
+        )
+        second_review_response = self.client.post(
+            reverse("review_submission", args=[self.submission.pk]),
+            {
+                "decision": Review.Decision.APPROVED,
+                "comments": "Updated evidence is complete.",
+            },
+        )
+
+        self.assertRedirects(
+            second_review_response,
+            reverse("submission_detail", args=[self.submission.pk]),
+        )
+        self.submission.refresh_from_db()
+        self.assertEqual(
+            self.submission.status,
+            CleanupSubmission.Status.COMPLETED,
+        )
+        reviews = Review.objects.filter(submission=self.submission).order_by("reviewed_at")
+        self.assertEqual(reviews.count(), 2)
+        self.assertEqual(reviews[0].decision, Review.Decision.NEEDS_CLEANUP)
+        self.assertEqual(reviews[1].decision, Review.Decision.APPROVED)
