@@ -165,3 +165,56 @@ class SubmissionDeletionTests(TestCase):
 
         self.assertRedirects(response, reverse("dashboard"), fetch_redirect_response=False)
         self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
+    def test_owner_sees_delete_action_for_in_progress_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
+        self.login_owner()
+
+        response = self.client.get(reverse("submission_detail", args=[submission.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        delete_url = reverse("delete_submission", args=[submission.pk])
+        self.assertContains(response, delete_url)
+        self.assertContains(response, "Delete submission")
+        self.assertContains(response, "return confirm(")
+
+    def test_owner_does_not_see_delete_action_for_submitted_submission(self):
+        submission = self.create_submission(CleanupSubmission.Status.SUBMITTED)
+        self.login_owner()
+
+        response = self.client.get(reverse("submission_detail", args=[submission.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, reverse("delete_submission", args=[submission.pk]))
+        self.assertNotContains(response, "Delete submission")
+
+    def test_owner_does_not_see_delete_action_for_other_protected_statuses(self):
+        protected_statuses = (
+            CleanupSubmission.Status.PENDING,
+            CleanupSubmission.Status.COMPLETED,
+            CleanupSubmission.Status.NEEDS_CLEANUP,
+        )
+        self.login_owner()
+
+        for status in protected_statuses:
+            with self.subTest(status=status):
+                submission = self.create_submission(status)
+                response = self.client.get(reverse("submission_detail", args=[submission.pk]))
+
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, reverse("delete_submission", args=[submission.pk]))
+                self.assertNotContains(response, "Delete submission")
+                submission.delete()
+
+    def test_other_member_does_not_see_delete_action(self):
+        submission = self.create_submission(
+            CleanupSubmission.Status.IN_PROGRESS,
+            member=self.other_member,
+        )
+        self.login_owner()
+
+        response = self.client.get(reverse("submission_detail", args=[submission.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, reverse("delete_submission", args=[submission.pk]))
+        self.assertNotContains(response, "Delete submission")

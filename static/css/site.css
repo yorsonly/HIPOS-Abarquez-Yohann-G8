@@ -54,6 +54,8 @@ h3 { margin-bottom: 7px; font-size: 17px; letter-spacing: -.025em; }
 .btn-primary:hover { color: white; background: var(--green-dark); }
 .btn-secondary { color: #2e5e4c; border-color: #d4e4db; background: #fff; }
 .btn-secondary:hover { color: var(--green-dark); background: #f2f8f4; }
+.btn-danger { color: var(--red); border-color: #e8bdb8; background: var(--red-soft); }
+.btn-danger:hover { color: #812f2a; background: #f8d8d5; }
 .btn-small { min-height: 34px; padding: 7px 11px; font-size: 11px; }
 .btn-block { width: 100%; }
 .trust-row { display: flex; flex-wrap: wrap; gap: 17px; margin-top: 30px; color: #61716a; font-size: 11px; font-weight: 600; }
