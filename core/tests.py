@@ -1,17 +1,22 @@
 from datetime import date, timedelta
+from decimal import Decimal
 from io import BytesIO
+import os
+import tempfile
 
-from django.contrib.auth.models import User
+from django.contrib.auth.models import AnonymousUser, User
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.db import IntegrityError, transaction
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
 
 from accounts.models import UserProfile
 from .forms import ReviewForm
+from config.views import custom_500
 from .models import AreaAssignment, CleanupArea, CleanupSubmission, Event
-from .models import PhotoEvidence, Review
+from .models import PhotoEvidence, Review, WasteCategory, WasteRecord
 
 
 def test_image_upload(filename="cleanup.jpg", color="green"):
@@ -165,6 +170,16 @@ class SubmissionDeletionTests(TestCase):
         self.assertEqual(response.status_code, 405)
         self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
 
+    def test_delete_requires_csrf_token(self):
+        submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+
+        response = csrf_client.post(reverse("delete_submission", args=[submission.pk]))
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(CleanupSubmission.objects.filter(pk=submission.pk).exists())
+
     def test_put_cannot_delete_submission(self):
         submission = self.create_submission(CleanupSubmission.Status.IN_PROGRESS)
         self.login_owner()
@@ -223,7 +238,7 @@ class SubmissionDeletionTests(TestCase):
                 self.assertNotContains(response, "Delete submission")
                 submission.delete()
 
-    def test_other_member_does_not_see_delete_action(self):
+    def test_other_member_cannot_open_another_members_submission(self):
         submission = self.create_submission(
             CleanupSubmission.Status.IN_PROGRESS,
             member=self.other_member,
@@ -232,9 +247,7 @@ class SubmissionDeletionTests(TestCase):
 
         response = self.client.get(reverse("submission_detail", args=[submission.pk]))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, reverse("delete_submission", args=[submission.pk]))
-        self.assertNotContains(response, "Delete submission")
+        self.assertEqual(response.status_code, 404)
 
 
 class ReviewFormValidationTests(TestCase):
@@ -708,3 +721,207 @@ class ReviewerResubmissionCycleTests(TestCase):
         self.assertEqual(reviews.count(), 2)
         self.assertEqual(reviews[0].decision, Review.Decision.NEEDS_CLEANUP)
         self.assertEqual(reviews[1].decision, Review.Decision.APPROVED)
+
+
+class CoreFeatureHardeningTests(TestCase):
+    """Regression tests for ownership, validation, error pages and evidence cleanup."""
+
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory(prefix="hipos-test-media-")
+        self.addCleanup(self._media_tmp.cleanup)
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+        self.addCleanup(self._media_override.disable)
+
+        self.member = User.objects.create_user(
+            username="hardening-member",
+            email="hardening-member@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.member, role=UserProfile.Role.CLEANUP_MEMBER)
+        self.other_member = User.objects.create_user(
+            username="hardening-other",
+            email="hardening-other@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.other_member, role=UserProfile.Role.CLEANUP_MEMBER)
+        self.reviewer = User.objects.create_user(
+            username="hardening-reviewer",
+            email="hardening-reviewer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.reviewer, role=UserProfile.Role.REVIEWER)
+        self.organizer = User.objects.create_user(
+            username="hardening-organizer",
+            email="hardening-organizer@example.com",
+            password="SafePass!2026",
+        )
+        UserProfile.objects.create(user=self.organizer, role=UserProfile.Role.ORGANIZER)
+
+        self.event = Event.objects.create(
+            title="Hardening Test Event",
+            event_date=date.today() + timedelta(days=3),
+            venue="Campus Hall",
+            status=Event.Status.OPEN,
+            created_by=self.organizer,
+        )
+        self.area = CleanupArea.objects.create(event=self.event, name="East Wing")
+        AreaAssignment.objects.create(area=self.area, member=self.member, assigned_by=self.organizer)
+        AreaAssignment.objects.create(area=self.area, member=self.other_member, assigned_by=self.organizer)
+        self.submission = CleanupSubmission.objects.create(
+            area=self.area,
+            member=self.member,
+            status=CleanupSubmission.Status.IN_PROGRESS,
+            started_at=timezone.now(),
+            notes="Original notes",
+        )
+
+    def test_valid_submission_input_persists_notes_and_photo(self):
+        self.client.login(username="hardening-member", password="SafePass!2026")
+        response = self.client.post(
+            reverse("submission_page", args=[self.submission.pk]),
+            {
+                "notes": "Area cleaned and checked.",
+                "action": "submit",
+                "photo": test_image_upload("valid-evidence.jpg", "blue"),
+            },
+        )
+
+        self.assertRedirects(response, reverse("submission_detail", args=[self.submission.pk]))
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, CleanupSubmission.Status.SUBMITTED)
+        self.assertEqual(self.submission.notes, "Area cleaned and checked.")
+        self.assertEqual(self.submission.photos.count(), 1)
+        self.assertTrue(os.path.exists(self.submission.photos.get().image.path))
+
+    def test_database_rejects_quantity_below_minimum(self):
+        category = WasteCategory.objects.create(name="Constraint Test Waste")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                WasteRecord.objects.create(
+                    submission=self.submission,
+                    category=category,
+                    estimated_quantity=Decimal("0.00"),
+                    unit=WasteRecord.Unit.BAGS,
+                )
+
+    def test_invalid_negative_quantity_is_not_saved(self):
+        self.client.login(username="hardening-member", password="SafePass!2026")
+        response = self.client.post(
+            reverse("submission_page", args=[self.submission.pk]),
+            {
+                "notes": "Attempted invalid update.",
+                "estimated_quantity": "-2",
+                "action": "save",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.notes, "Original notes")
+        self.assertEqual(self.submission.status, CleanupSubmission.Status.IN_PROGRESS)
+        self.assertFalse(WasteRecord.objects.filter(submission=self.submission).exists())
+        self.assertContains(response, "Ensure this value is greater than or equal to 0.01")
+
+    def test_member_submission_work_page_requires_login(self):
+        response = self.client.get(reverse("submission_page", args=[self.submission.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)
+
+    def test_member_cannot_view_another_members_submission_even_in_same_area(self):
+        other_submission = CleanupSubmission.objects.create(
+            area=self.area,
+            member=self.other_member,
+            status=CleanupSubmission.Status.IN_PROGRESS,
+        )
+        self.client.login(username="hardening-member", password="SafePass!2026")
+
+        response = self.client.get(reverse("submission_detail", args=[other_submission.pk]))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_reviewer_can_view_a_members_submission(self):
+        self.client.login(username="hardening-reviewer", password="SafePass!2026")
+        response = self.client.get(reverse("submission_detail", args=[self.submission.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Original notes")
+
+    def test_owner_can_access_own_photo_evidence(self):
+        photo = PhotoEvidence.objects.create(
+            submission=self.submission,
+            image=test_image_upload("owned-evidence.jpg", "purple"),
+            uploaded_by=self.member,
+        )
+        self.client.login(username="hardening-member", password="SafePass!2026")
+
+        response = self.client.get(
+            reverse("photo_evidence", args=[photo.pk])
+        )
+
+        try:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "image/jpeg")
+        finally:
+            response.close()
+
+    def test_member_cannot_access_another_members_photo_evidence(self):
+        other_submission = CleanupSubmission.objects.create(
+            area=self.area,
+            member=self.other_member,
+            status=CleanupSubmission.Status.IN_PROGRESS,
+        )
+        photo = PhotoEvidence.objects.create(
+            submission=other_submission,
+            image=test_image_upload("private-evidence.jpg", "yellow"),
+            uploaded_by=self.other_member,
+        )
+        self.client.login(username="hardening-member", password="SafePass!2026")
+
+        response = self.client.get(reverse("photo_evidence", args=[photo.pk]))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_photo_evidence_requires_login(self):
+        photo = PhotoEvidence.objects.create(
+            submission=self.submission,
+            image=test_image_upload("login-required-evidence.jpg", "black"),
+            uploaded_by=self.member,
+        )
+
+        response = self.client.get(reverse("photo_evidence", args=[photo.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)
+
+    def test_deleting_submission_removes_physical_photo_file(self):
+        photo = PhotoEvidence.objects.create(
+            submission=self.submission,
+            image=test_image_upload("delete-me.jpg", "red"),
+            caption="Temporary proof",
+            uploaded_by=self.member,
+        )
+        image_path = photo.image.path
+        self.assertTrue(os.path.exists(image_path))
+        self.client.login(username="hardening-member", password="SafePass!2026")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("delete_submission", args=[self.submission.pk]))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(CleanupSubmission.objects.filter(pk=self.submission.pk).exists())
+        self.assertFalse(os.path.exists(image_path))
+
+    def test_invalid_submission_id_uses_custom_404_page(self):
+        self.client.login(username="hardening-member", password="SafePass!2026")
+        with self.settings(DEBUG=False, ALLOWED_HOSTS=["testserver", "localhost"]):
+            response = self.client.get("/submissions/999999/")
+        self.assertEqual(response.status_code, 404)
+        self.assertIn(b"ERROR 404", response.content)
+
+    def test_custom_500_page_is_generic_and_does_not_expose_traceback(self):
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        response = custom_500(request)
+        self.assertEqual(response.status_code, 500)
+        self.assertIn(b"Something went wrong.", response.content)
+        self.assertNotIn(b"Traceback", response.content)
