@@ -62,9 +62,9 @@ HIPOS uses Supabase PostgreSQL as its database.
 
 My local `.env` file contains the connection settings for my Supabase project. This file is excluded from GitHub because it contains private database credentials.
 
-If you are setting up the project on another computer, copy `.env.example` to `.env` and enter your own Supabase database credentials. The connection settings must use the correct host, port, username, database name, and SSL mode.
+If you are setting up the project on another computer, copy `.env.example` to `.env` and enter your own Supabase database credentials. The connection settings must use the correct host, port, username, database name, and SSL mode. Set a real random `SECRET_KEY`; use `DEBUG=True` only for local development, and set `DEBUG=False` for deployment.
 
-Never upload your `.env` file or database password to GitHub.
+Never upload your `.env` file or database password to GitHub. The example file contains placeholders only.
 
 ### 4. Set up the database tables
 
@@ -163,7 +163,7 @@ Deletion is restricted by both the interface and server-side validation:
 - Organizers and reviewers cannot use the member deletion operation.
 - Unsupported methods such as GET cannot delete a submission.
 
-Deleting an in-progress submission also removes its related waste records and photo evidence database records through the existing database relationships. In local development, a photo file may remain in `media/` because Django does not automatically delete stored files when database records are deleted.
+Deleting an in-progress submission removes its related waste records and photo evidence database records through the existing database relationships. A `PhotoEvidence` pre-delete signal schedules removal of each physical evidence file after the database transaction commits, including when photo rows are deleted through a cascading submission deletion. Evidence images are served through a login-protected `/evidence/<id>/` endpoint with the same owner/role access rules as submission records; raw media URLs are not exposed by the development URL configuration. Failures to remove a file are logged for troubleshooting.
 
 ### Manual deletion checklist
 
@@ -176,6 +176,22 @@ Deleting an in-progress submission also removes its related waste records and ph
 7. Attempt to open or delete a submitted, completed, or needs-cleanup submission.
 8. Verify that no delete action or deletion is allowed for those states.
 9. Log in as another member and verify that they cannot delete or see the owner's delete action.
+
+## Automated Tests
+
+Run the automated test suite from the folder containing `manage.py`:
+
+```powershell
+python manage.py test
+```
+
+The tests cover account registration, role access, cleanup submission validation, ownership restrictions, deletion rules, reviewer decisions, resubmission, custom error pages, and physical evidence-file cleanup. `python manage.py test` uses an isolated in-memory SQLite test database by default and does not connect to or delete data from Supabase. The running application continues to use the PostgreSQL/Supabase configuration from `.env`. Only set `HIPOS_TEST_DATABASE=postgres` if you have deliberately configured a separate disposable PostgreSQL test database.
+
+Run Django's deployment checks separately when reviewing the production configuration:
+
+```powershell
+python manage.py check --deploy
+```
 
 ## GitHub and Security
 
@@ -190,7 +206,7 @@ The `.gitignore` file excludes the following:
 - Python cache files
 - The local SQLite database file
 
-The project uses Django's built-in authentication system for password hashing and account management.
+The project uses Django's built-in authentication system for password hashing and account management. Core member views filter records by the authenticated owner; organizer and reviewer roles retain their authorized read access. The application also uses custom 404/500 templates when `DEBUG=False`, CSRF protection, transactional multi-step writes, and model/form validation for the minimum waste quantity, and upload size/extensions.
 
 ## Development Notes
 
