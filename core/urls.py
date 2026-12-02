@@ -16,6 +16,7 @@ urlpatterns = [
     path("areas/<int:pk>/", views.area_detail, name="area_detail"),
     path("areas/<int:pk>/start/", views.start_cleanup, name="start_cleanup"),
     path("submissions/<int:pk>/work/", views.submission_page, name="submission_page"),
+    path("evidence/<int:pk>/", views.photo_evidence, name="photo_evidence"),
     path("submissions/<int:pk>/", views.submission_detail, name="submission_detail"),
     path("submissions/<int:pk>/delete/", views.delete_submission, name="delete_submission"),
     path("submissions/<int:pk>/review/", views.review_submission, name="review_submission"),
