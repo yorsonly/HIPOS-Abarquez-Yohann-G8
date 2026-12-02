@@ -1,5 +1,10 @@
 from django.conf import settings
 from django.db import models
+from decimal import Decimal
+
+from django.core.validators import FileExtensionValidator, MinValueValidator
+
+from .validators import validate_image_size
 
 
 class Event(models.Model):
@@ -91,16 +96,30 @@ class CleanupSubmission(models.Model):
 
 
 class WasteRecord(models.Model):
+    class Unit(models.TextChoices):
+        BAGS = "bags", "Bags"
+        KILOGRAMS = "kg", "Kilograms (kg)"
+        ITEMS = "items", "Items"
+        LITERS = "liters", "Liters (L)"
+
     submission = models.ForeignKey(CleanupSubmission, on_delete=models.CASCADE, related_name="waste_records")
     category = models.ForeignKey(WasteCategory, on_delete=models.PROTECT, related_name="waste_records")
-    estimated_quantity = models.DecimalField(max_digits=9, decimal_places=2)
-    unit = models.CharField(max_length=24, default="bags")
+    estimated_quantity = models.DecimalField(
+        max_digits=9, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
+    )
+    unit = models.CharField(max_length=24, choices=Unit.choices, default=Unit.BAGS)
     notes = models.CharField(max_length=240, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["category__name"]
-        constraints = [models.UniqueConstraint(fields=["submission", "category"], name="unique_waste_category_per_submission")]
+        constraints = [
+            models.UniqueConstraint(fields=["submission", "category"], name="unique_waste_category_per_submission"),
+            models.CheckConstraint(
+                condition=models.Q(estimated_quantity__gte=Decimal("0.01")),
+                name="minimum_waste_quantity",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.category.name}: {self.estimated_quantity} {self.unit}"
@@ -108,7 +127,10 @@ class WasteRecord(models.Model):
 
 class PhotoEvidence(models.Model):
     submission = models.ForeignKey(CleanupSubmission, on_delete=models.CASCADE, related_name="photos")
-    image = models.ImageField(upload_to="evidence/%Y/%m/")
+    image = models.ImageField(
+        upload_to="evidence/%Y/%m/",
+        validators=[FileExtensionValidator(["jpg", "jpeg", "png", "webp"]), validate_image_size],
+    )
     caption = models.CharField(max_length=180, blank=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="hipos_photo_evidence")
     uploaded_at = models.DateTimeField(auto_now_add=True)
