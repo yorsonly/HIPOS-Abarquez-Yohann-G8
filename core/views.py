@@ -1,10 +1,11 @@
-from functools import wraps
+import mimetypes
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -136,8 +137,9 @@ def area_create(request, event_pk):
 @login_required
 def area_detail(request, pk):
     area = get_object_or_404(CleanupArea.objects.select_related("event"), pk=pk)
+    role = role_for(request.user)
     can_manage = request.user.is_superuser or (
-        role_for(request.user) == UserProfile.Role.ORGANIZER and area.event.created_by_id == request.user.id
+        role == UserProfile.Role.ORGANIZER and area.event.created_by_id == request.user.id
     )
     if request.method == "POST":
         if not can_manage:
@@ -146,19 +148,32 @@ def area_detail(request, pk):
         if form.is_valid():
             chosen = list(form.cleaned_data["members"])
             chosen_ids = {member.pk for member in chosen}
-            AreaAssignment.objects.filter(area=area).exclude(member_id__in=chosen_ids).delete()
-            for member in chosen:
-                AreaAssignment.objects.get_or_create(area=area, member=member, defaults={"assigned_by": request.user})
+            # Assignment replacement is multi-step, so commit it atomically.
+            with transaction.atomic():
+                AreaAssignment.objects.filter(area=area).exclude(member_id__in=chosen_ids).delete()
+                for member in chosen:
+                    AreaAssignment.objects.get_or_create(
+                        area=area,
+                        member=member,
+                        defaults={"assigned_by": request.user},
+                    )
             messages.success(request, "Area assignments saved.")
             return redirect("area_detail", pk=area.pk)
     else:
         form = AreaAssignmentForm(initial={"members": list(area.assignments.values_list("member_id", flat=True))})
+
+    # Members may see their own record only. Organizer and Reviewer roles can
+    # inspect all records in the area, consistent with their workflow duties.
+    submissions = area.submissions.select_related("member").prefetch_related("photos", "waste_records")
+    if not request.user.is_superuser and role not in (UserProfile.Role.ORGANIZER, UserProfile.Role.REVIEWER):
+        submissions = submissions.filter(member=request.user)
+
     context = {
         "area": area,
         "form": form,
         "can_manage": can_manage,
         "is_assigned": AreaAssignment.objects.filter(area=area, member=request.user).exists(),
-        "submissions": area.submissions.select_related("member"),
+        "submissions": submissions,
     }
     return render(request, "core/area_detail.html", context)
 
@@ -170,66 +185,107 @@ def start_cleanup(request, pk):
     if not AreaAssignment.objects.filter(area=area, member=request.user).exists():
         messages.error(request, "You must be assigned to this area before starting cleanup.")
         return redirect("area_detail", pk=area.pk)
-    submission, created = CleanupSubmission.objects.get_or_create(
-        area=area, member=request.user, defaults={"status": CleanupSubmission.Status.IN_PROGRESS, "started_at": timezone.now()}
-    )
-    if not created:
-        if submission.status in (CleanupSubmission.Status.SUBMITTED, CleanupSubmission.Status.COMPLETED):
-            messages.info(request, "This cleanup has already been submitted or completed.")
-            return redirect("submission_detail", pk=submission.pk)
-        submission.status = CleanupSubmission.Status.IN_PROGRESS
-        submission.submitted_at = None
-        if not submission.started_at:
-            submission.started_at = timezone.now()
-        submission.save()
+
+    # The unique area/member constraint and the row lock protect repeat requests.
+    already_locked = False
+    with transaction.atomic():
+        submission, created = CleanupSubmission.objects.get_or_create(
+            area=area,
+            member=request.user,
+            defaults={
+                "status": CleanupSubmission.Status.IN_PROGRESS,
+                "started_at": timezone.now(),
+            },
+        )
+        submission = CleanupSubmission.objects.select_for_update().get(pk=submission.pk)
+        if not created and submission.status in (
+            CleanupSubmission.Status.SUBMITTED,
+            CleanupSubmission.Status.COMPLETED,
+        ):
+            already_locked = True
+        else:
+            submission.status = CleanupSubmission.Status.IN_PROGRESS
+            submission.submitted_at = None
+            if not submission.started_at:
+                submission.started_at = timezone.now()
+            submission.save(update_fields=["status", "submitted_at", "started_at", "updated_at"])
+
+    if already_locked:
+        messages.info(request, "This cleanup has already been submitted or completed.")
+        return redirect("submission_detail", pk=submission.pk)
     messages.success(request, "Cleanup started. Add your notes, waste estimate, and photo evidence.")
     return redirect("submission_page", pk=submission.pk)
 
 
 @role_required(UserProfile.Role.CLEANUP_MEMBER)
 def submission_page(request, pk):
-    submission = get_object_or_404(CleanupSubmission.objects.select_related("area", "area__event"), pk=pk, member=request.user)
+    submission = get_object_or_404(
+        CleanupSubmission.objects.select_related("area", "area__event"),
+        pk=pk,
+        member=request.user,
+    )
     if not AreaAssignment.objects.filter(area=submission.area, member=request.user).exists():
         raise PermissionDenied("You are not assigned to this cleanup area.")
     if submission.status in (CleanupSubmission.Status.SUBMITTED, CleanupSubmission.Status.COMPLETED):
         messages.info(request, "This submission is locked while it is under review or completed.")
         return redirect("submission_detail", pk=submission.pk)
+
     form = SubmissionEvidenceForm(request.POST or None, request.FILES or None, initial={"notes": submission.notes})
     if request.method == "POST" and form.is_valid():
         action = request.POST.get("action", "save")
-        if action == "submit" and not submission.photos.exists() and not form.cleaned_data.get("photo"):
+        if action not in {"save", "submit"}:
+            form.add_error(None, "Choose either Save progress or Submit for review.")
+        elif action == "submit" and not submission.photos.exists() and not form.cleaned_data.get("photo"):
             form.add_error("photo", "Upload at least one photo before submitting for review.")
+
         if form.is_valid():
-            submission.notes = form.cleaned_data["notes"]
-            if submission.status == CleanupSubmission.Status.NEEDS_CLEANUP:
-                submission.status = CleanupSubmission.Status.IN_PROGRESS
-                submission.submitted_at = None
-            if not submission.started_at:
-                submission.started_at = timezone.now()
-            if action == "submit":
-                submission.status = CleanupSubmission.Status.SUBMITTED
-                submission.submitted_at = timezone.now()
-            submission.save()
-            category = form.cleaned_data.get("waste_category")
-            quantity = form.cleaned_data.get("estimated_quantity")
-            if category and quantity is not None:
-                WasteRecord.objects.update_or_create(
-                    submission=submission,
-                    category=category,
-                    defaults={
-                        "estimated_quantity": quantity,
-                        "unit": form.cleaned_data.get("unit") or "bags",
-                        "notes": form.cleaned_data.get("waste_notes", ""),
-                    },
-                )
-            photo = form.cleaned_data.get("photo")
-            if photo:
-                PhotoEvidence.objects.create(
-                    submission=submission,
-                    image=photo,
-                    caption=form.cleaned_data.get("caption", ""),
-                    uploaded_by=request.user,
-                )
+            new_evidence = None
+            try:
+                # Notes/status, waste record and evidence metadata are one DB operation.
+                with transaction.atomic():
+                    submission.notes = form.cleaned_data["notes"]
+                    if submission.status == CleanupSubmission.Status.NEEDS_CLEANUP:
+                        submission.status = CleanupSubmission.Status.IN_PROGRESS
+                        submission.submitted_at = None
+                    if not submission.started_at:
+                        submission.started_at = timezone.now()
+                    if action == "submit":
+                        submission.status = CleanupSubmission.Status.SUBMITTED
+                        submission.submitted_at = timezone.now()
+                    submission.save()
+
+                    category = form.cleaned_data.get("waste_category")
+                    quantity = form.cleaned_data.get("estimated_quantity")
+                    if category and quantity is not None:
+                        WasteRecord.objects.update_or_create(
+                            submission=submission,
+                            category=category,
+                            defaults={
+                                "estimated_quantity": quantity,
+                                "unit": form.cleaned_data.get("unit") or WasteRecord.Unit.BAGS,
+                                "notes": form.cleaned_data.get("waste_notes", ""),
+                            },
+                        )
+
+                    photo = form.cleaned_data.get("photo")
+                    if photo:
+                        new_evidence = PhotoEvidence(
+                            submission=submission,
+                            image=photo,
+                            caption=form.cleaned_data.get("caption", ""),
+                            uploaded_by=request.user,
+                        )
+                        new_evidence.save()
+            except Exception:
+                # ImageField storage is not transactional; avoid leaving an uploaded
+                # file behind if a later database write in the transaction fails.
+                if new_evidence and new_evidence.image and new_evidence.image.name:
+                    try:
+                        new_evidence.image.storage.delete(new_evidence.image.name)
+                    except Exception:  # pragma: no cover - depends on storage backend
+                        pass
+                raise
+
             if action == "submit":
                 messages.success(request, "Cleanup submitted for reviewer verification.")
                 return redirect("submission_detail", pk=submission.pk)
@@ -239,19 +295,41 @@ def submission_page(request, pk):
 
 
 @login_required
-def submission_detail(request, pk):
-    submission = get_object_or_404(
-        CleanupSubmission.objects.select_related("member", "area", "area__event").prefetch_related("photos", "waste_records", "reviews__reviewer"),
+def photo_evidence(request, pk):
+    """Serve evidence files only to their owner or an authorized project role."""
+    photo = get_object_or_404(
+        PhotoEvidence.objects.select_related("submission__member", "submission__area__event"),
         pk=pk,
     )
+    role = role_for(request.user)
     allowed = (
         request.user.is_superuser
-        or role_for(request.user) in (UserProfile.Role.ORGANIZER, UserProfile.Role.REVIEWER)
-        or submission.member_id == request.user.id
-        or AreaAssignment.objects.filter(area=submission.area, member=request.user).exists()
+        or role in (UserProfile.Role.ORGANIZER, UserProfile.Role.REVIEWER)
+        or photo.submission.member_id == request.user.id
     )
     if not allowed:
-        raise PermissionDenied("You cannot view this submission.")
+        # A 404 avoids revealing whether a different user's evidence exists.
+        raise Http404("Evidence not found.")
+    try:
+        image_file = photo.image.open("rb")
+    except (FileNotFoundError, OSError) as exc:
+        raise Http404("Evidence file is unavailable.") from exc
+    content_type = mimetypes.guess_type(photo.image.name)[0] or "application/octet-stream"
+    return FileResponse(image_file, content_type=content_type)
+
+
+@login_required
+def submission_detail(request, pk):
+    role = role_for(request.user)
+    submissions = CleanupSubmission.objects.select_related(
+        "member", "area", "area__event"
+    ).prefetch_related("photos", "waste_records", "reviews__reviewer")
+
+    # Only staff-like project roles (Organizer/Reviewer) may inspect other
+    # members' records. Being assigned to the same area is not ownership.
+    if not request.user.is_superuser and role not in (UserProfile.Role.ORGANIZER, UserProfile.Role.REVIEWER):
+        submissions = submissions.filter(member=request.user)
+    submission = get_object_or_404(submissions, pk=pk)
     return render(request, "core/submission_detail.html", {"submission": submission})
 
 
@@ -285,8 +363,8 @@ def delete_submission(request, pk):
 @role_required(UserProfile.Role.REVIEWER)
 @require_POST
 def review_submission(request, pk):
-    if role_for(request.user) != UserProfile.Role.REVIEWER:
-        messages.error(request, "Only authorized Reviewers can make review decisions.")
+    if not request.user.is_superuser and role_for(request.user) != UserProfile.Role.REVIEWER:
+        messages.error(request, "Only authorized Reviewers or administrators can make review decisions.")
         return redirect("dashboard")
 
     form = ReviewForm(request.POST)

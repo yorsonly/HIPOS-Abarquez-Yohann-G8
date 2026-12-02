@@ -3,6 +3,7 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.contrib.auth.views import LoginView
+from django.db import transaction
 from django.shortcuts import redirect, render
 
 from .forms import ProfileForm, RegistrationForm
@@ -19,8 +20,10 @@ def register(request):
         return redirect("dashboard")
     form = RegistrationForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
-        user = form.save()
-        UserProfile.objects.create(user=user, role=UserProfile.Role.CLEANUP_MEMBER)
+        # Keep account and profile creation all-or-nothing.
+        with transaction.atomic():
+            user = form.save()
+            UserProfile.objects.create(user=user, role=UserProfile.Role.CLEANUP_MEMBER)
         login(request, user)
         messages.success(request, "Your HIPOS account has been created.")
         return redirect("dashboard")
