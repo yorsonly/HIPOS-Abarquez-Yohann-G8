@@ -13,6 +13,12 @@ jobs:
       DEBUG: "True"
       SECRET_KEY: "ci-only-secret-key-not-for-production"
       HIPOS_TEST_DATABASE: sqlite
+      DB_NAME: postgres
+      DB_USER: postgres
+      DB_PASSWORD: ci-only-password
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_SSLMODE: require
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -33,12 +39,6 @@ jobs:
           SECRET_KEY: "ci-only-production-check-key-not-for-deployment"
           RENDER: "True"
           USE_SUPABASE_STORAGE: "False"
-          DB_NAME: "postgres"
-          DB_USER: "postgres"
-          DB_PASSWORD: "ci-only-password"
-          DB_HOST: "127.0.0.1"
-          DB_PORT: "5432"
-          DB_SSLMODE: "require"
         run: |
           python manage.py check --deploy
           python manage.py collectstatic --no-input --clear
