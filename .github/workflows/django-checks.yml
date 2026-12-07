@@ -27,3 +27,18 @@ jobs:
         run: python manage.py test
       - name: Run Django system checks
         run: python manage.py check
+      - name: Check production configuration and collect static files
+        env:
+          DEBUG: "False"
+          SECRET_KEY: "ci-only-production-check-key-not-for-deployment"
+          RENDER: "True"
+          USE_SUPABASE_STORAGE: "False"
+          DB_NAME: "postgres"
+          DB_USER: "postgres"
+          DB_PASSWORD: "ci-only-password"
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "5432"
+          DB_SSLMODE: "require"
+        run: |
+          python manage.py check --deploy
+          python manage.py collectstatic --no-input --clear
