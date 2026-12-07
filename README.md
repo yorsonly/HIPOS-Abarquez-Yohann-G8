@@ -2,7 +2,7 @@
 
 HIPOS is a web-based system for managing campus cleanup activities after events. It helps organizers assign cleanup areas, allows members to submit cleanup records with photo evidence, and lets reviewers check and approve completed work.
 
-This project is being developed using Django and Supabase PostgreSQL for Project Development 1.
+HIPOS is implemented with Django, Supabase PostgreSQL, role-based workflows, upload validation, protected photo evidence, and automated hardening tests for Project Development 4.
 
 ## Features
 
@@ -25,6 +25,41 @@ This project is being developed using Django and Supabase PostgreSQL for Project
 - HTML and CSS with Django templates
 - Supabase PostgreSQL
 - Git and GitHub
+
+
+## PD4 Deployment (Render + Supabase)
+
+**Deployment link:** PENDING - replace this line with the live HTTPS Render URL before submitting PD4.
+
+The production configuration is defined in `render.yaml` and `build.sh`. The Render service must deploy the `main` branch, run with Gunicorn, use `DEBUG=False`, collect static files with WhiteNoise, and apply migrations during the build. The Django settings read the service hostname from Render's `RENDER_EXTERNAL_HOSTNAME` and add its HTTPS origin to `CSRF_TRUSTED_ORIGINS`.
+
+### Supabase configuration
+
+1. Keep the existing Supabase PostgreSQL database for application records. Set `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, and `DB_SSLMODE` as Render environment variables. Use the connection details from the Supabase dashboard; do not commit them to the repository.
+2. In Supabase Storage, enable the S3 protocol, create a **private** bucket named `hipos-evidence`, and generate server-side S3 access keys. These keys bypass Storage RLS and must stay only in Render's environment variables.
+3. Set `SUPABASE_S3_ENDPOINT_URL` to the direct storage endpoint shown by Supabase, typically `https://<project-ref>.storage.supabase.co/storage/v1/s3`. Copy the exact region and keys from the Supabase Storage settings into `SUPABASE_S3_REGION`, `SUPABASE_S3_ACCESS_KEY_ID`, and `SUPABASE_S3_SECRET_ACCESS_KEY`.
+4. Set `USE_SUPABASE_STORAGE=True`. Photo evidence is streamed through the authenticated `/evidence/<id>/` endpoint, rather than making the storage bucket public.
+
+### Test accounts for evaluation
+
+These are public, demo-only accounts. Do not reuse their passwords for any personal or production account. The Render environment values must match the passwords listed below.
+
+| Role | Username | Test password |
+|---|---|---|
+| Event Organizer | `demo-organizer` | `Hipos-Demo-Org-2026!` |
+| Cleanup Member | `demo-member` | `Hipos-Demo-Member-2026!` |
+| Reviewer | `demo-reviewer` | `Hipos-Demo-Reviewer-2026!` |
+
+Set `HIPOS_DEMO_ORGANIZER_PASSWORD`, `HIPOS_DEMO_MEMBER_PASSWORD`, and `HIPOS_DEMO_REVIEWER_PASSWORD` to those exact values in Render. The build runs `python manage.py seed_demo_data` when `SEED_DEMO_DATA=true`, creating these accounts, a sample event, assigned cleanup areas, an in-progress record, a submitted record, sample waste estimates, and a clearly labelled generated placeholder image.
+
+### Deployment steps
+
+1. Merge the deployment configuration PR into `develop`, then merge `develop` into `main` using a pull request.
+2. Open the Render dashboard, create a Blueprint instance from this public repository, and select the `main` branch. Supply the environment values prompted by `render.yaml`.
+3. Confirm the build completes. `build.sh` installs requirements, runs `collectstatic`, applies migrations, seeds the waste categories, and creates the demo data.
+4. Open the deployed HTTPS URL in a private/incognito window. Test all three accounts, an image upload, reviewer return/approval, member resubmission, deletion cleanup, static assets, and the custom 404 page.
+5. Replace the pending deployment link at the top of this README and on the final SDD cover page with the real URL. Do not submit while either one still says PENDING.
+
 
 ## Project Setup
 
@@ -150,7 +185,7 @@ A returned submission remains available to its Cleanup Member. The member can up
 
 ## Photo Uploads
 
-During local development, uploaded photos are stored in the project's `media/` directory. The database stores the related photo information and file path. Remote image storage can be added later if needed.
+During local development, uploaded photos are stored in the project's `media/` directory. The database stores the related photo information and file path. For deployment, photo evidence should use the private Supabase Storage bucket configured by the production storage settings. Local development continues to use the local media directory unless USE_SUPABASE_STORAGE is enabled.
 
 ## Deleting Cleanup Submissions
 
