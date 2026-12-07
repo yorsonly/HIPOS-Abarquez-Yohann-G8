@@ -29,7 +29,9 @@ HIPOS is implemented with Django, Supabase PostgreSQL, role-based workflows, upl
 
 ## PD4 Deployment (Render + Supabase)
 
-**Deployment link:** PENDING - replace this line with the live HTTPS Render URL before submitting PD4.
+**Live deployment:** [HIPOS on Render](https://hipos-abarquez-yohann-g8-xmbf.onrender.com/)
+
+The Render service is live. The deployed homepage has been checked for public reachability; complete the role-by-role smoke-test checklist below before evaluation.
 
 The production configuration is defined in `render.yaml` and `build.sh`. The Render service must deploy the `main` branch, run with Gunicorn, use `DEBUG=False`, collect static files with WhiteNoise, and apply migrations during the build. The Django settings read the service hostname from Render's `RENDER_EXTERNAL_HOSTNAME` and add its HTTPS origin to `CSRF_TRUSTED_ORIGINS`.
 
@@ -54,11 +56,11 @@ Set `HIPOS_DEMO_ORGANIZER_PASSWORD`, `HIPOS_DEMO_MEMBER_PASSWORD`, and `HIPOS_DE
 
 ### Deployment steps
 
-1. Merge the deployment configuration PR into `develop`, then merge `develop` into `main` using a pull request.
-2. Open the Render dashboard, create a Blueprint instance from this public repository, and select the `main` branch. Supply the environment values prompted by `render.yaml`.
-3. Confirm the build completes. `build.sh` installs requirements, runs `collectstatic`, applies migrations, seeds the waste categories, and creates the demo data.
-4. Open the deployed HTTPS URL in a private/incognito window. Test all three accounts, an image upload, reviewer return/approval, member resubmission, deletion cleanup, static assets, and the custom 404 page.
-5. Replace the pending deployment link at the top of this README and on the final SDD cover page with the real URL. Do not submit while either one still says PENDING.
+1. Make application changes on a feature branch and open a pull request into `develop`; promote tested changes from `develop` to `main` through a separate pull request.
+2. The current service is configured in Render from this repository's `main` branch. For a new deployment, create or sync a Render Blueprint from `render.yaml`, then supply the database, demo-password, and Supabase Storage values as environment variables. Never commit these values.
+3. Confirm the build completes. `build.sh` installs requirements, runs `collectstatic`, applies migrations, seeds waste categories, and creates demo data when `SEED_DEMO_DATA=true`.
+4. Open the live HTTPS URL in a private/incognito window. Test all three accounts, an image upload and retrieval, reviewer return/approval, member resubmission, deletion restrictions, static assets, and the custom 404 page.
+5. Keep the live URL in this README and in the SDD cover page synchronized if the Render service URL changes. The documented homepage availability is not a substitute for completing the interactive smoke tests.
 
 
 ## Project Setup
