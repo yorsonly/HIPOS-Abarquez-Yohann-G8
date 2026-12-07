@@ -10,6 +10,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.11"
+      - key: DJANGO_SETTINGS_MODULE
+        value: config.settings
       - key: DEBUG
         value: "False"
       - key: SECRET_KEY
