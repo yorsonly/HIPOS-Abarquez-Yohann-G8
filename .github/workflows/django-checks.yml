@@ -1,0 +1,44 @@
+name: Django checks
+
+on:
+  push:
+    branches: [main, develop, "deploy/**", "fix/**"]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      DEBUG: "True"
+      SECRET_KEY: "ci-only-secret-key-not-for-production"
+      HIPOS_TEST_DATABASE: sqlite
+      DB_NAME: postgres
+      DB_USER: postgres
+      DB_PASSWORD: ci-only-password
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_SSLMODE: require
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run Django tests
+        run: python manage.py test
+      - name: Run Django system checks
+        run: python manage.py check
+      - name: Check production configuration and collect static files
+        env:
+          DEBUG: "False"
+          SECRET_KEY: "ci-only-production-check-key-not-for-deployment"
+          RENDER: "True"
+          USE_SUPABASE_STORAGE: "False"
+        run: |
+          python manage.py check --deploy
+          python manage.py collectstatic --no-input --clear

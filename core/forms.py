@@ -1,8 +1,10 @@
 from django import forms
+from django.core.validators import FileExtensionValidator
 from django.contrib.auth import get_user_model
 
 from accounts.models import UserProfile
-from .models import CleanupArea, Event, Review, WasteCategory
+from .models import CleanupArea, Event, Review, WasteCategory, WasteRecord
+from .validators import validate_image_size
 
 User = get_user_model()
 
@@ -54,12 +56,17 @@ class SubmissionEvidenceForm(forms.Form):
     )
     unit = forms.ChoiceField(
         required=False,
-        choices=(("bags", "Bags"), ("kg", "Kilograms (kg)"), ("items", "Items"), ("liters", "Liters (L)")),
+        choices=WasteRecord.Unit.choices,
         initial="bags",
         label="Unit",
     )
     waste_notes = forms.CharField(required=False, max_length=240, label="Waste notes")
-    photo = forms.ImageField(required=False, label="Photo evidence")
+    photo = forms.ImageField(
+        required=False,
+        label="Photo evidence",
+        validators=[FileExtensionValidator(["jpg", "jpeg", "png", "webp"]), validate_image_size],
+        help_text="JPG, JPEG, PNG, or WebP. Maximum size: 5 MB.",
+    )
     caption = forms.CharField(required=False, max_length=180, label="Photo caption")
 
     def clean(self):

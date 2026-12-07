@@ -2,7 +2,7 @@
 
 HIPOS is a web-based system for managing campus cleanup activities after events. It helps organizers assign cleanup areas, allows members to submit cleanup records with photo evidence, and lets reviewers check and approve completed work.
 
-This project is being developed using Django and Supabase PostgreSQL for Project Development 1.
+HIPOS is implemented with Django, Supabase PostgreSQL, role-based workflows, upload validation, protected photo evidence, and automated hardening tests for Project Development 4.
 
 ## Features
 
@@ -25,6 +25,41 @@ This project is being developed using Django and Supabase PostgreSQL for Project
 - HTML and CSS with Django templates
 - Supabase PostgreSQL
 - Git and GitHub
+
+
+## PD4 Deployment (Render + Supabase)
+
+**Deployment link:** PENDING - replace this line with the live HTTPS Render URL before submitting PD4.
+
+The production configuration is defined in `render.yaml` and `build.sh`. The Render service must deploy the `main` branch, run with Gunicorn, use `DEBUG=False`, collect static files with WhiteNoise, and apply migrations during the build. The Django settings read the service hostname from Render's `RENDER_EXTERNAL_HOSTNAME` and add its HTTPS origin to `CSRF_TRUSTED_ORIGINS`.
+
+### Supabase configuration
+
+1. Keep the existing Supabase PostgreSQL database for application records. Set `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, and `DB_SSLMODE` as Render environment variables. Use the connection details from the Supabase dashboard; do not commit them to the repository.
+2. In Supabase Storage, enable the S3 protocol, create a **private** bucket named `hipos-evidence`, and generate server-side S3 access keys. These keys bypass Storage RLS and must stay only in Render's environment variables.
+3. Set `SUPABASE_S3_ENDPOINT_URL` to the direct storage endpoint shown by Supabase, typically `https://<project-ref>.storage.supabase.co/storage/v1/s3`. Copy the exact region and keys from the Supabase Storage settings into `SUPABASE_S3_REGION`, `SUPABASE_S3_ACCESS_KEY_ID`, and `SUPABASE_S3_SECRET_ACCESS_KEY`.
+4. Set `USE_SUPABASE_STORAGE=True`. Photo evidence is streamed through the authenticated `/evidence/<id>/` endpoint, rather than making the storage bucket public.
+
+### Test accounts for evaluation
+
+These are public, demo-only accounts. Do not reuse their passwords for any personal or production account. The Render environment values must match the passwords listed below.
+
+| Role | Username | Test password |
+|---|---|---|
+| Event Organizer | `demo-organizer` | `Hipos-Demo-Org-2026!` |
+| Cleanup Member | `demo-member` | `Hipos-Demo-Member-2026!` |
+| Reviewer | `demo-reviewer` | `Hipos-Demo-Reviewer-2026!` |
+
+Set `HIPOS_DEMO_ORGANIZER_PASSWORD`, `HIPOS_DEMO_MEMBER_PASSWORD`, and `HIPOS_DEMO_REVIEWER_PASSWORD` to those exact values in Render. The build runs `python manage.py seed_demo_data` when `SEED_DEMO_DATA=true`, creating these accounts, a sample event, assigned cleanup areas, an in-progress record, a submitted record, sample waste estimates, and a clearly labelled generated placeholder image.
+
+### Deployment steps
+
+1. Merge the deployment configuration PR into `develop`, then merge `develop` into `main` using a pull request.
+2. Open the Render dashboard, create a Blueprint instance from this public repository, and select the `main` branch. Supply the environment values prompted by `render.yaml`.
+3. Confirm the build completes. `build.sh` installs requirements, runs `collectstatic`, applies migrations, seeds the waste categories, and creates the demo data.
+4. Open the deployed HTTPS URL in a private/incognito window. Test all three accounts, an image upload, reviewer return/approval, member resubmission, deletion cleanup, static assets, and the custom 404 page.
+5. Replace the pending deployment link at the top of this README and on the final SDD cover page with the real URL. Do not submit while either one still says PENDING.
+
 
 ## Project Setup
 
@@ -62,9 +97,9 @@ HIPOS uses Supabase PostgreSQL as its database.
 
 My local `.env` file contains the connection settings for my Supabase project. This file is excluded from GitHub because it contains private database credentials.
 
-If you are setting up the project on another computer, copy `.env.example` to `.env` and enter your own Supabase database credentials. The connection settings must use the correct host, port, username, database name, and SSL mode.
+If you are setting up the project on another computer, copy `.env.example` to `.env` and enter your own Supabase database credentials. The connection settings must use the correct host, port, username, database name, and SSL mode. Set a real random `SECRET_KEY`; use `DEBUG=True` only for local development, and set `DEBUG=False` for deployment.
 
-Never upload your `.env` file or database password to GitHub.
+Never upload your `.env` file or database password to GitHub. The example file contains placeholders only.
 
 ### 4. Set up the database tables
 
@@ -150,7 +185,7 @@ A returned submission remains available to its Cleanup Member. The member can up
 
 ## Photo Uploads
 
-During local development, uploaded photos are stored in the project's `media/` directory. The database stores the related photo information and file path. Remote image storage can be added later if needed.
+During local development, uploaded photos are stored in the project's `media/` directory. The database stores the related photo information and file path. For deployment, photo evidence should use the private Supabase Storage bucket configured by the production storage settings. Local development continues to use the local media directory unless USE_SUPABASE_STORAGE is enabled.
 
 ## Deleting Cleanup Submissions
 
@@ -163,7 +198,7 @@ Deletion is restricted by both the interface and server-side validation:
 - Organizers and reviewers cannot use the member deletion operation.
 - Unsupported methods such as GET cannot delete a submission.
 
-Deleting an in-progress submission also removes its related waste records and photo evidence database records through the existing database relationships. In local development, a photo file may remain in `media/` because Django does not automatically delete stored files when database records are deleted.
+Deleting an in-progress submission removes its related waste records and photo evidence database records through the existing database relationships. A `PhotoEvidence` pre-delete signal schedules removal of each physical evidence file after the database transaction commits, including when photo rows are deleted through a cascading submission deletion. Evidence images are served through a login-protected `/evidence/<id>/` endpoint with the same owner/role access rules as submission records; raw media URLs are not exposed by the development URL configuration. Failures to remove a file are logged for troubleshooting.
 
 ### Manual deletion checklist
 
@@ -176,6 +211,22 @@ Deleting an in-progress submission also removes its related waste records and ph
 7. Attempt to open or delete a submitted, completed, or needs-cleanup submission.
 8. Verify that no delete action or deletion is allowed for those states.
 9. Log in as another member and verify that they cannot delete or see the owner's delete action.
+
+## Automated Tests
+
+Run the automated test suite from the folder containing `manage.py`:
+
+```powershell
+python manage.py test
+```
+
+The tests cover account registration, role access, cleanup submission validation, ownership restrictions, deletion rules, reviewer decisions, resubmission, custom error pages, and physical evidence-file cleanup. `python manage.py test` uses an isolated in-memory SQLite test database by default and does not connect to or delete data from Supabase. The running application continues to use the PostgreSQL/Supabase configuration from `.env`. Only set `HIPOS_TEST_DATABASE=postgres` if you have deliberately configured a separate disposable PostgreSQL test database.
+
+Run Django's deployment checks separately when reviewing the production configuration:
+
+```powershell
+python manage.py check --deploy
+```
 
 ## GitHub and Security
 
@@ -190,7 +241,7 @@ The `.gitignore` file excludes the following:
 - Python cache files
 - The local SQLite database file
 
-The project uses Django's built-in authentication system for password hashing and account management.
+The project uses Django's built-in authentication system for password hashing and account management. Core member views filter records by the authenticated owner; organizer and reviewer roles retain their authorized read access. The application also uses custom 404/500 templates when `DEBUG=False`, CSRF protection, transactional multi-step writes, and model/form validation for the minimum waste quantity, and upload size/extensions.
 
 ## Development Notes
 
